@@ -1,0 +1,133 @@
+# Nightly data refresh and site deploy, on GitHub's free runners and free GitHub Pages.
+#
+#   refresh: downloads yesterday's database from the "data-latest" release, refreshes it after the
+#            US close, and uploads it back (weekday schedule or manual run).
+#   site:    exports the database to JSON (python -m stockrank.export), runs the Python and
+#            TypeScript tests, builds the site in web/ and publishes it to GitHub Pages.
+#            Also runs on every push to main, using the last published database.
+#
+# One-time setup: Settings > Pages > Source: "GitHub Actions".
+name: nightly-refresh
+
+on:
+  schedule:
+    - cron: "30 22 * * 1-5"   # 22:30 UTC = 5:30 pm New York in winter, 6:30 pm in summer
+  workflow_dispatch: {}
+  push:
+    branches: [main, master]
+    paths: ["web/**", "stockrank/**", ".github/workflows/refresh.yml"]
+
+permissions:
+  contents: write              # create/update the release asset
+  pages: write
+  id-token: write
+
+concurrency:
+  group: nightly-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Download previous database
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p data
+          if gh release download data-latest --pattern stockrank.sqlite.gz --dir data --clobber; then
+            gunzip -f data/stockrank.sqlite.gz
+            echo "Restored previous database"
+          else
+            echo "No previous database; this run builds it from scratch"
+          fi
+
+      - name: Refresh all indexes
+        env:
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+        run: python -m stockrank.refresh --vacuum
+
+      - name: Publish database
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gzip -kf -9 data/stockrank.sqlite
+          ls -lh data/stockrank.sqlite.gz
+          gh release view data-latest >/dev/null 2>&1 || \
+            gh release create data-latest --title "Latest data" --latest=false \
+              --notes "Nightly SQLite cache. Overwritten every weekday."
+          gh release upload data-latest data/stockrank.sqlite.gz --clobber
+
+      - name: Upload refresh log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: refresh-log
+          path: data/refresh.log
+          retention-days: 7
+
+  site:
+    needs: refresh
+    if: always() && (needs.refresh.result == 'success' || needs.refresh.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements-dev.txt
+          npm ci --prefix web
+
+      - name: Python tests
+        run: python -m pytest -q
+
+      - name: Download latest database
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p data
+          gh release download data-latest --pattern stockrank.sqlite.gz --dir data --clobber
+          gunzip -f data/stockrank.sqlite.gz
+
+      - name: Export JSON for the site
+        run: python -m stockrank.export --out web/public/data
+
+      - name: TypeScript tests and build
+        run: |
+          npm test --prefix web
+          npm run build --prefix web
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+      - id: deploy
+        uses: actions/deploy-pages@v4

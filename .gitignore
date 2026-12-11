@@ -1,0 +1,24 @@
+# Secrets
+.env
+.streamlit/secrets.toml
+
+# Local data cache (rebuilt by the refresh job, published as a release asset)
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite.gz
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+
+# Local tooling and scratch
+.claude/
+.impeccable/*.before-redesign.*
+.impeccable/mocks/
+.impeccable/questions/
+*.tsbuildinfo

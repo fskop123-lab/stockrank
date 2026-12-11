@@ -1,0 +1,4 @@
+node_modules
+dist
+# Generated nightly by `python -m stockrank.export`; the Pages workflow rebuilds it.
+public/data/prices
